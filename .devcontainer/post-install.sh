@@ -52,4 +52,7 @@ kubectl version --client
 docker --version
 go version
 
+# Run local post-install if present (personal tooling, not checked in)
+[ -x /usr/local/bin/local-post-install.sh ] && /usr/local/bin/local-post-install.sh || true
+
 echo "DevContainer ready!"

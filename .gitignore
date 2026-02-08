@@ -11,6 +11,7 @@ coverage.out
 
 # Local devcontainer overrides
 .devcontainer/docker-compose.local.yml
+.devcontainer/local-post-install.sh
 
 .DS_Store
 .claude
