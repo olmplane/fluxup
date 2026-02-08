@@ -25,8 +25,10 @@ import (
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	snapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,8 +42,11 @@ import (
 	"github.com/nbenn/fluxup/internal/git"
 	"github.com/nbenn/fluxup/internal/health"
 	"github.com/nbenn/fluxup/internal/snapshot"
+	"github.com/nbenn/fluxup/internal/workload"
 	yamlpkg "github.com/nbenn/fluxup/internal/yaml"
 )
+
+const testSnapshotName = "snap-1"
 
 func setupRollbackTestReconciler(_ *testing.T, objects ...client.Object) (*RollbackRequestReconciler, *git.MockManager) {
 	scheme := runtime.NewScheme()
@@ -49,6 +54,7 @@ func setupRollbackTestReconciler(_ *testing.T, objects ...client.Object) (*Rollb
 	_ = kustomizev1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
 	_ = snapshotv1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
 
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -80,6 +86,7 @@ spec:
 		GitManager:      mockGit,
 		SnapshotManager: snapshot.NewManager(fakeClient),
 		FluxHelper:      flux.NewHelper(fakeClient),
+		WorkloadScaler:  workload.NewScaler(fakeClient),
 		YAMLEditor:      yamlpkg.NewEditor(),
 		Discoverer:      discovery.New(fakeClient),
 		HealthChecker:   health.NewChecker(fakeClient),
@@ -444,7 +451,7 @@ func TestRollbackRequest_DryRun(t *testing.T) {
 		t.Errorf("expected Complete=True for dry run, got %s (reason: %s, message: %s)",
 			completeCond.Status, completeCond.Reason, completeCond.Message)
 	}
-	if completeCond.Reason != "DryRunSucceeded" {
+	if completeCond.Reason != reasonDryRunSucceeded {
 		t.Errorf("expected reason DryRunSucceeded, got %s (message: %s)", completeCond.Reason, completeCond.Message)
 	}
 
@@ -1235,7 +1242,7 @@ func TestRollbackRequest_DryRunSummaryMessage(t *testing.T) {
 		t.Fatalf("expected Complete=True, got %s (reason: %s, message: %s)",
 			completeCond.Status, completeCond.Reason, completeCond.Message)
 	}
-	if completeCond.Reason != "DryRunSucceeded" {
+	if completeCond.Reason != reasonDryRunSucceeded {
 		t.Errorf("expected reason DryRunSucceeded, got %s", completeCond.Reason)
 	}
 
@@ -1254,6 +1261,934 @@ func TestRollbackRequest_DryRunSummaryMessage(t *testing.T) {
 		if !containsStr(msg, c.substr) {
 			t.Errorf("expected message to contain %s (%q), got: %s", c.desc, c.substr, msg)
 		}
+	}
+}
+
+// TestRollbackRequest_DryRunScaleDown tests that rollbackDryRunScaleDown is entered and
+// issues ScaleDown for discovered workloads. The pod is present for workload discovery,
+// so IsScaledDown returns false (pods still exist), causing a requeue. This verifies the
+// scale-down path is exercised: the StatefulSet should have replicas=0 after reconciliation.
+func TestRollbackRequest_DryRunScaleDown(t *testing.T) {
+	replicas := int32(1)
+	isController := true
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web",
+			Namespace: "default",
+			UID:       "sts-uid-web",
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "app-web"},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "app-web"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+				},
+			},
+		},
+	}
+
+	// Pod owned by the StatefulSet that mounts the PVC — required for workload discovery
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web-0",
+			Namespace: "default",
+			Labels:    map[string]string{"app": "app-web"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "apps/v1",
+					Kind:       "StatefulSet",
+					Name:       "app-web",
+					UID:        "sts-uid-web",
+					Controller: &isController,
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+			Volumes: []corev1.Volume{
+				{
+					Name: "data",
+					VolumeSource: corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "data-0",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "data-0",
+			Namespace: "default",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: false},
+		Status: kustomizev1.KustomizationStatus{
+			Conditions: []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionTrue},
+			},
+		},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+		},
+	}
+
+	now := metav1.Now()
+	readyToUse := true
+
+	snap := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "snap-1",
+			Namespace: "default",
+		},
+		Status: &snapshotv1.VolumeSnapshotStatus{
+			ReadyToUse: &readyToUse,
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-upgrade",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:   fluxupv1alpha1.ConditionTypeComplete,
+					Status: metav1.ConditionTrue,
+					Reason: "UpgradeSucceeded",
+				},
+			},
+			Snapshot: &fluxupv1alpha1.SnapshotStatus{
+				CreatedAt: &now,
+				PVCSnapshots: []fluxupv1alpha1.PVCSnapshotInfo{
+					{PVCName: "data-0", SnapshotName: "snap-1"},
+				},
+			},
+			Upgrade: &fluxupv1alpha1.UpgradeStatus{
+				PreviousVersion: &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+				NewVersion:      &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+			},
+		},
+	}
+
+	rollback := &fluxupv1alpha1.RollbackRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-rollback",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.RollbackRequestSpec{
+			UpgradeRequestRef: fluxupv1alpha1.ObjectReference{Name: "test-upgrade"},
+			DryRun:            true,
+		},
+	}
+
+	r, _ := setupRollbackTestReconciler(t, kustomization, managedApp, snap, upgrade, rollback, sts, pod, pvc)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      rollback.Name,
+			Namespace: rollback.Namespace,
+		},
+	}
+
+	// Reconcile through: finalizer → preflight+suspend → rollbackDryRunScaleDown
+	if err := reconcileRollbackUntilConditionN(ctx, r, req, fluxupv1alpha1.ConditionTypeSuspended, 10); err != nil {
+		t.Fatalf("unexpected error reaching Suspended: %v", err)
+	}
+
+	// One more reconcile enters rollbackDryRunScaleDown
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Verify the StatefulSet was scaled to 0 (proves rollbackDryRunScaleDown was entered)
+	var resultSTS appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: "app-web", Namespace: "default"}, &resultSTS); err != nil {
+		t.Fatalf("failed to get statefulset: %v", err)
+	}
+	if resultSTS.Spec.Replicas == nil || *resultSTS.Spec.Replicas != 0 {
+		got := int32(-1)
+		if resultSTS.Spec.Replicas != nil {
+			got = *resultSTS.Spec.Replicas
+		}
+		t.Fatalf("expected statefulset replicas 0 after rollbackDryRunScaleDown, got %d", got)
+	}
+
+	// Verify Kustomization was suspended
+	var ks kustomizev1.Kustomization
+	if err := r.Get(ctx, types.NamespacedName{Name: "apps", Namespace: "flux-system"}, &ks); err != nil {
+		t.Fatalf("failed to get kustomization: %v", err)
+	}
+	if !ks.Spec.Suspend {
+		t.Error("expected Kustomization to be suspended during dry-run scale-down")
+	}
+}
+
+// TestRollbackRequest_DryRunScaleUp tests that rollbackDryRunScaleUp is entered and
+// scales workloads back up. Pre-sets Suspended=True and WorkloadStopped=True to bypass
+// earlier phases. The pod exists so IsScaledDown returns false (meaning "scaled up"),
+// satisfying the scale-up verification.
+func TestRollbackRequest_DryRunScaleUp(t *testing.T) {
+	replicas := int32(0) // Already scaled down
+	isController := true
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web",
+			Namespace: "default",
+			UID:       "sts-uid-web",
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "app-web"},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "app-web"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+				},
+			},
+		},
+	}
+
+	// Pod still exists — enables workload discovery AND makes IsScaledDown return false
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web-0",
+			Namespace: "default",
+			Labels:    map[string]string{"app": "app-web"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "apps/v1",
+					Kind:       "StatefulSet",
+					Name:       "app-web",
+					UID:        "sts-uid-web",
+					Controller: &isController,
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+			Volumes: []corev1.Volume{
+				{
+					Name: "data",
+					VolumeSource: corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "data-0",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "data-0",
+			Namespace: "default",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: true}, // Already suspended
+		Status: kustomizev1.KustomizationStatus{
+			Conditions: []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionTrue},
+			},
+		},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+		},
+	}
+
+	now := metav1.Now()
+	readyToUse := true
+
+	snap := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "snap-1",
+			Namespace: "default",
+		},
+		Status: &snapshotv1.VolumeSnapshotStatus{
+			ReadyToUse: &readyToUse,
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-upgrade",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:   fluxupv1alpha1.ConditionTypeComplete,
+					Status: metav1.ConditionTrue,
+					Reason: "UpgradeSucceeded",
+				},
+			},
+			Snapshot: &fluxupv1alpha1.SnapshotStatus{
+				CreatedAt: &now,
+				PVCSnapshots: []fluxupv1alpha1.PVCSnapshotInfo{
+					{PVCName: "data-0", SnapshotName: "snap-1"},
+				},
+			},
+			Upgrade: &fluxupv1alpha1.UpgradeStatus{
+				PreviousVersion: &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+				NewVersion:      &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+			},
+		},
+	}
+
+	// Pre-set Suspended and WorkloadStopped to jump to Phase 3 (scale-up)
+	rollback := &fluxupv1alpha1.RollbackRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-rollback",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.RollbackRequestSpec{
+			UpgradeRequestRef: fluxupv1alpha1.ObjectReference{Name: "test-upgrade"},
+			DryRun:            true,
+		},
+		Status: fluxupv1alpha1.RollbackRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               fluxupv1alpha1.ConditionTypeSuspended,
+					Status:             metav1.ConditionTrue,
+					Reason:             "DryRunSuspended",
+					ObservedGeneration: 0,
+				},
+				{
+					Type:               fluxupv1alpha1.ConditionTypeWorkloadStopped,
+					Status:             metav1.ConditionTrue,
+					Reason:             "DryRunScaledDown",
+					ObservedGeneration: 0,
+				},
+			},
+		},
+	}
+
+	r, mockGit := setupRollbackTestReconciler(t, kustomization, managedApp, snap, upgrade, rollback, sts, pod, pvc)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      rollback.Name,
+			Namespace: rollback.Namespace,
+		},
+	}
+
+	// Reconcile through: finalizer → Phase 3 (rollbackDryRunScaleUp) → Phase 4 (resume+complete)
+	if err := reconcileRollbackUntilConditionN(ctx, r, req, fluxupv1alpha1.ConditionTypeComplete, 10); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result fluxupv1alpha1.RollbackRequest
+	if err := r.Get(ctx, types.NamespacedName{Name: rollback.Name, Namespace: rollback.Namespace}, &result); err != nil {
+		t.Fatalf("failed to get rollback request: %v", err)
+	}
+
+	completeCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeComplete)
+	if completeCond == nil {
+		t.Fatal("expected Complete condition to be set")
+	}
+	if completeCond.Status != metav1.ConditionTrue {
+		t.Errorf("expected Complete=True, got %s (reason: %s, message: %s)",
+			completeCond.Status, completeCond.Reason, completeCond.Message)
+	}
+	if completeCond.Reason != reasonDryRunSucceeded {
+		t.Errorf("expected reason DryRunSucceeded, got %s", completeCond.Reason)
+	}
+
+	// Verify scale-up condition was set (proves rollbackDryRunScaleUp ran)
+	scaledUpCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeVolumesRestored)
+	if scaledUpCond == nil {
+		t.Fatal("expected VolumesRestored condition to be set (proves rollbackDryRunScaleUp ran)")
+	}
+	if scaledUpCond.Reason != "DryRunScaledUp" {
+		t.Errorf("expected VolumesRestored reason DryRunScaledUp, got %s", scaledUpCond.Reason)
+	}
+
+	// Verify summary mentions scale operations
+	if !containsStr(completeCond.Message, "scale down/up: verified") {
+		t.Errorf("expected summary to contain scale verification, got: %s", completeCond.Message)
+	}
+
+	// No git commits for dry run
+	if len(mockGit.CommitFileCalls) != 0 {
+		t.Errorf("expected 0 commit calls for dry run, got %d", len(mockGit.CommitFileCalls))
+	}
+
+	// Verify Kustomization is resumed
+	var ks kustomizev1.Kustomization
+	if err := r.Get(ctx, types.NamespacedName{Name: "apps", Namespace: "flux-system"}, &ks); err != nil {
+		t.Fatalf("failed to get kustomization: %v", err)
+	}
+	if ks.Spec.Suspend {
+		t.Error("expected Kustomization to be resumed after dry run")
+	}
+
+	// Verify workload is scaled back to 1 replica
+	var resultSTS appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: "app-web", Namespace: "default"}, &resultSTS); err != nil {
+		t.Fatalf("failed to get statefulset: %v", err)
+	}
+	if resultSTS.Spec.Replicas == nil || *resultSTS.Spec.Replicas != 1 {
+		got := int32(0)
+		if resultSTS.Spec.Replicas != nil {
+			got = *resultSTS.Spec.Replicas
+		}
+		t.Errorf("expected statefulset replicas restored to 1, got %d", got)
+	}
+}
+
+// TestRollbackRequest_HandleStopWorkload tests the workload stop phase during real rollback.
+// This exercises handleStopWorkload including workload discovery, scale-down, and the IsScaledDown check.
+func TestRollbackRequest_HandleStopWorkload(t *testing.T) {
+	replicas := int32(1)
+	isController := true
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web",
+			Namespace: "default",
+			UID:       "sts-uid-stop",
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "app-web"},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "app-web"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+				},
+			},
+		},
+	}
+
+	// Pod owned by the StatefulSet that mounts the PVC
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "app-web-0",
+			Namespace: "default",
+			Labels:    map[string]string{"app": "app-web"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "apps/v1",
+					Kind:       "StatefulSet",
+					Name:       "app-web",
+					UID:        "sts-uid-stop",
+					Controller: &isController,
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "web", Image: "web:1.0"}},
+			Volumes: []corev1.Volume{
+				{
+					Name: "data",
+					VolumeSource: corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "data-0",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "data-0",
+			Namespace: "default",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: true},
+		Status: kustomizev1.KustomizationStatus{
+			Conditions: []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionTrue},
+			},
+		},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+		},
+	}
+
+	now := metav1.Now()
+	readyToUse := true
+
+	snap := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "snap-1",
+			Namespace: "default",
+		},
+		Status: &snapshotv1.VolumeSnapshotStatus{
+			ReadyToUse: &readyToUse,
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-upgrade",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:   fluxupv1alpha1.ConditionTypeComplete,
+					Status: metav1.ConditionTrue,
+					Reason: "UpgradeSucceeded",
+				},
+			},
+			Snapshot: &fluxupv1alpha1.SnapshotStatus{
+				CreatedAt: &now,
+				PVCSnapshots: []fluxupv1alpha1.PVCSnapshotInfo{
+					{PVCName: "data-0", SnapshotName: "snap-1"},
+				},
+			},
+			Upgrade: &fluxupv1alpha1.UpgradeStatus{
+				PreviousVersion: &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+				NewVersion:      &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+			},
+		},
+	}
+
+	// Rollback already has Suspended=True (past suspend phase) + finalizer
+	rollback := &fluxupv1alpha1.RollbackRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-rollback",
+			Namespace:  "default",
+			Finalizers: []string{OperationFinalizer},
+		},
+		Spec: fluxupv1alpha1.RollbackRequestSpec{
+			UpgradeRequestRef: fluxupv1alpha1.ObjectReference{Name: "test-upgrade"},
+		},
+		Status: fluxupv1alpha1.RollbackRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               fluxupv1alpha1.ConditionTypeSuspended,
+					Status:             metav1.ConditionTrue,
+					Reason:             "KustomizationSuspended",
+					ObservedGeneration: 0,
+				},
+			},
+		},
+	}
+
+	r, _ := setupRollbackTestReconciler(t, kustomization, managedApp, snap, upgrade, rollback, sts, pod, pvc)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      rollback.Name,
+			Namespace: rollback.Namespace,
+		},
+	}
+
+	// First reconcile triggers handleStopWorkload: discovers workloads, scales to 0,
+	// but pod still exists so IsScaledDown returns false → requeue
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error on first reconcile: %v", err)
+	}
+
+	// Verify statefulset was scaled to 0
+	var resultSTS appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: "app-web", Namespace: "default"}, &resultSTS); err != nil {
+		t.Fatalf("failed to get statefulset: %v", err)
+	}
+	if resultSTS.Spec.Replicas == nil || *resultSTS.Spec.Replicas != 0 {
+		got := int32(-1)
+		if resultSTS.Spec.Replicas != nil {
+			got = *resultSTS.Spec.Replicas
+		}
+		t.Fatalf("expected statefulset replicas 0, got %d", got)
+	}
+
+	// Simulate pod termination (what Kubernetes would do when replicas=0)
+	var existingPod corev1.Pod
+	if err := r.Get(ctx, types.NamespacedName{Name: "app-web-0", Namespace: "default"}, &existingPod); err != nil {
+		t.Fatalf("failed to get pod: %v", err)
+	}
+	if err := r.Delete(ctx, &existingPod); err != nil {
+		t.Fatalf("failed to delete pod: %v", err)
+	}
+
+	// Second reconcile: IsScaledDown now returns true → sets WorkloadStopped
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error on second reconcile: %v", err)
+	}
+
+	var result fluxupv1alpha1.RollbackRequest
+	if err := r.Get(ctx, types.NamespacedName{Name: rollback.Name, Namespace: rollback.Namespace}, &result); err != nil {
+		t.Fatalf("failed to get rollback request: %v", err)
+	}
+
+	// Verify WorkloadStopped condition was set
+	stoppedCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeWorkloadStopped)
+	if stoppedCond == nil {
+		t.Fatal("expected WorkloadStopped condition to be set")
+	}
+	if stoppedCond.Status != metav1.ConditionTrue {
+		t.Errorf("expected WorkloadStopped=True, got %s (reason: %s)", stoppedCond.Status, stoppedCond.Reason)
+	}
+
+	// Verify scaling status was recorded
+	if result.Status.Scaling == nil {
+		t.Fatal("expected Scaling status to be set")
+	}
+	if len(result.Status.Scaling.Workloads) != 1 {
+		t.Fatalf("expected 1 scaled workload, got %d", len(result.Status.Scaling.Workloads))
+	}
+	if result.Status.Scaling.Workloads[0].Name != "app-web" {
+		t.Errorf("expected workload name app-web, got %s", result.Status.Scaling.Workloads[0].Name)
+	}
+	if result.Status.Scaling.Workloads[0].Kind != "StatefulSet" {
+		t.Errorf("expected workload kind StatefulSet, got %s", result.Status.Scaling.Workloads[0].Kind)
+	}
+}
+
+// TestRollbackRequest_HandleStopWorkloadNoSnapshots tests handleStopWorkload when upgrade had no snapshots.
+// It should set WorkloadStopped=True with reason NoVolumesToRestore and skip scaling.
+func TestRollbackRequest_HandleStopWorkloadNoSnapshots(t *testing.T) {
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: true},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-upgrade",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+			SkipSnapshot:  true,
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:   fluxupv1alpha1.ConditionTypeComplete,
+					Status: metav1.ConditionTrue,
+					Reason: "UpgradeSucceeded",
+				},
+			},
+			Upgrade: &fluxupv1alpha1.UpgradeStatus{
+				PreviousVersion: &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+				NewVersion:      &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+			},
+		},
+	}
+
+	// Pre-set VolumesRestored to prevent the reconcile from continuing to handleVolumeRestore
+	// (which would panic on nil snapshot — a separate issue from what this test covers).
+	rollback := &fluxupv1alpha1.RollbackRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-rollback",
+			Namespace:  "default",
+			Finalizers: []string{OperationFinalizer},
+		},
+		Spec: fluxupv1alpha1.RollbackRequestSpec{
+			UpgradeRequestRef: fluxupv1alpha1.ObjectReference{Name: "test-upgrade"},
+		},
+		Status: fluxupv1alpha1.RollbackRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               fluxupv1alpha1.ConditionTypeSuspended,
+					Status:             metav1.ConditionTrue,
+					Reason:             "KustomizationSuspended",
+					ObservedGeneration: 0,
+				},
+				{
+					Type:               fluxupv1alpha1.ConditionTypeVolumesRestored,
+					Status:             metav1.ConditionTrue,
+					Reason:             "NoVolumesToRestore",
+					ObservedGeneration: 0,
+				},
+			},
+		},
+	}
+
+	r, _ := setupRollbackTestReconciler(t, kustomization, managedApp, upgrade, rollback)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      rollback.Name,
+			Namespace: rollback.Namespace,
+		},
+	}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result fluxupv1alpha1.RollbackRequest
+	if err := r.Get(ctx, types.NamespacedName{Name: rollback.Name, Namespace: rollback.Namespace}, &result); err != nil {
+		t.Fatalf("failed to get rollback request: %v", err)
+	}
+
+	stoppedCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeWorkloadStopped)
+	if stoppedCond == nil {
+		t.Fatal("expected WorkloadStopped condition to be set")
+	}
+	if stoppedCond.Status != metav1.ConditionTrue {
+		t.Errorf("expected WorkloadStopped=True, got %s", stoppedCond.Status)
+	}
+	if stoppedCond.Reason != "NoVolumesToRestore" {
+		t.Errorf("expected reason NoVolumesToRestore, got %s", stoppedCond.Reason)
+	}
+}
+
+// TestRollbackRequest_HandleVolumeRestore tests the volume restore phase.
+// Exercises handleVolumeRestore: PVC deletion, restore from snapshot, and bound check.
+func TestRollbackRequest_HandleVolumeRestore(t *testing.T) {
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: true},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+		},
+	}
+
+	now := metav1.Now()
+	readyToUse := true
+	restoreSize := resource.MustParse("10Gi")
+
+	snap := &snapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "snap-1",
+			Namespace: "default",
+		},
+		Status: &snapshotv1.VolumeSnapshotStatus{
+			ReadyToUse:  &readyToUse,
+			RestoreSize: &restoreSize,
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-upgrade",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:   fluxupv1alpha1.ConditionTypeComplete,
+					Status: metav1.ConditionTrue,
+					Reason: "UpgradeSucceeded",
+				},
+			},
+			Snapshot: &fluxupv1alpha1.SnapshotStatus{
+				CreatedAt: &now,
+				PVCSnapshots: []fluxupv1alpha1.PVCSnapshotInfo{
+					{PVCName: "data-0", SnapshotName: "snap-1"},
+				},
+			},
+			Upgrade: &fluxupv1alpha1.UpgradeStatus{
+				PreviousVersion: &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+				NewVersion:      &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+			},
+		},
+	}
+
+	// Rollback is past Suspended and WorkloadStopped phases, with finalizer
+	rollback := &fluxupv1alpha1.RollbackRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-rollback",
+			Namespace:  "default",
+			Finalizers: []string{OperationFinalizer},
+		},
+		Spec: fluxupv1alpha1.RollbackRequestSpec{
+			UpgradeRequestRef: fluxupv1alpha1.ObjectReference{Name: "test-upgrade"},
+		},
+		Status: fluxupv1alpha1.RollbackRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               fluxupv1alpha1.ConditionTypeSuspended,
+					Status:             metav1.ConditionTrue,
+					Reason:             "KustomizationSuspended",
+					ObservedGeneration: 0,
+				},
+				{
+					Type:               fluxupv1alpha1.ConditionTypeWorkloadStopped,
+					Status:             metav1.ConditionTrue,
+					Reason:             "WorkloadsStopped",
+					ObservedGeneration: 0,
+				},
+			},
+		},
+	}
+
+	// Note: No existing PVC with name "data-0" — it was already deleted or doesn't exist.
+	// handleVolumeRestore will delete it (NotFound is ignored) then create from snapshot.
+	r, _ := setupRollbackTestReconciler(t, kustomization, managedApp, snap, upgrade, rollback)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      rollback.Name,
+			Namespace: rollback.Namespace,
+		},
+	}
+
+	// First reconcile: deletes PVC (not found, ignored), creates PVC from snapshot
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result fluxupv1alpha1.RollbackRequest
+	if err := r.Get(ctx, types.NamespacedName{Name: rollback.Name, Namespace: rollback.Namespace}, &result); err != nil {
+		t.Fatalf("failed to get rollback request: %v", err)
+	}
+
+	// Verify volume restore status was initialized
+	if result.Status.VolumeRestore == nil {
+		t.Fatal("expected VolumeRestore status to be initialized")
+	}
+	if result.Status.VolumeRestore.StartedAt == nil {
+		t.Error("expected VolumeRestore.StartedAt to be set")
+	}
+	if len(result.Status.VolumeRestore.RestoredPVCs) != 1 {
+		t.Fatalf("expected 1 restored PVC, got %d", len(result.Status.VolumeRestore.RestoredPVCs))
+	}
+	if result.Status.VolumeRestore.RestoredPVCs[0].PVCName != "data-0" {
+		t.Errorf("expected restored PVC name data-0, got %s", result.Status.VolumeRestore.RestoredPVCs[0].PVCName)
+	}
+	if result.Status.VolumeRestore.RestoredPVCs[0].SnapshotName != testSnapshotName {
+		t.Errorf("expected snapshot name %s, got %s", testSnapshotName, result.Status.VolumeRestore.RestoredPVCs[0].SnapshotName)
+	}
+
+	// Verify the PVC was actually created from the snapshot
+	var restoredPVC corev1.PersistentVolumeClaim
+	if err := r.Get(ctx, types.NamespacedName{Name: "data-0", Namespace: "default"}, &restoredPVC); err != nil {
+		t.Fatalf("expected restored PVC to exist: %v", err)
+	}
+	if restoredPVC.Spec.DataSource == nil {
+		t.Fatal("expected PVC to have a DataSource")
+	}
+	if restoredPVC.Spec.DataSource.Name != testSnapshotName {
+		t.Errorf("expected DataSource name %s, got %s", testSnapshotName, restoredPVC.Spec.DataSource.Name)
+	}
+	if restoredPVC.Spec.DataSource.Kind != "VolumeSnapshot" {
+		t.Errorf("expected DataSource kind VolumeSnapshot, got %s", restoredPVC.Spec.DataSource.Kind)
+	}
+
+	// Verify label was applied
+	if restoredPVC.Labels["fluxup.dev/restored-from"] != testSnapshotName {
+		t.Errorf("expected restored-from label %s, got %s", testSnapshotName, restoredPVC.Labels["fluxup.dev/restored-from"])
 	}
 }
 

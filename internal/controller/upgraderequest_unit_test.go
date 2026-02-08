@@ -23,6 +23,7 @@ import (
 	"time"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +39,7 @@ import (
 	"github.com/nbenn/fluxup/internal/git"
 	"github.com/nbenn/fluxup/internal/health"
 	"github.com/nbenn/fluxup/internal/snapshot"
+	"github.com/nbenn/fluxup/internal/workload"
 	yamlpkg "github.com/nbenn/fluxup/internal/yaml"
 )
 
@@ -54,6 +56,7 @@ func setupTestReconciler(_ *testing.T, objects ...client.Object) (*UpgradeReques
 	_ = fluxupv1alpha1.AddToScheme(scheme)
 	_ = kustomizev1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
 
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -79,6 +82,7 @@ spec:
 		GitManager:      mockGit,
 		SnapshotManager: snapshot.NewManager(fakeClient),
 		FluxHelper:      flux.NewHelper(fakeClient),
+		WorkloadScaler:  workload.NewScaler(fakeClient),
 		YAMLEditor:      yamlpkg.NewEditor(),
 		Discoverer:      discovery.New(fakeClient),
 		HealthChecker:   health.NewChecker(fakeClient),
@@ -2380,6 +2384,7 @@ func setupKustomizationTestReconciler(_ *testing.T, objects ...client.Object) (*
 	_ = fluxupv1alpha1.AddToScheme(scheme)
 	_ = kustomizev1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
 
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -2417,6 +2422,7 @@ spec:
 		GitManager:      mockGit,
 		SnapshotManager: snapshot.NewManager(fakeClient),
 		FluxHelper:      flux.NewHelper(fakeClient),
+		WorkloadScaler:  workload.NewScaler(fakeClient),
 		YAMLEditor:      yamlpkg.NewEditor(),
 		Discoverer:      discovery.New(fakeClient),
 		HealthChecker:   health.NewChecker(fakeClient),
@@ -3489,6 +3495,375 @@ func TestBuildDryRunSummary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUpgradeRequest_DryRunScaleDown tests that dryRunScaleDown is entered and
+// issues ScaleDown for discovered workloads. The pod is present for workload discovery,
+// so IsScaledDown returns false (pods still exist). This verifies the scale-down path
+// is exercised: the StatefulSet should have replicas=0 after reconciliation.
+func TestUpgradeRequest_DryRunScaleDown(t *testing.T) {
+	replicas := int32(1)
+	isController := true
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+			UID:       "sts-uid-1",
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "test-app"},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "test-app"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: "test:1.0"}},
+				},
+			},
+		},
+	}
+
+	// Pod owned by the StatefulSet that mounts the PVC — required for workload discovery
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app-0",
+			Namespace: "default",
+			Labels:    map[string]string{"app": "test-app"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "apps/v1",
+					Kind:       "StatefulSet",
+					Name:       "test-app",
+					UID:        "sts-uid-1",
+					Controller: &isController,
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "app", Image: "test:1.0"}},
+			Volumes: []corev1.Volume{
+				{
+					Name: "data",
+					VolumeSource: corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "data-pvc",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "data-pvc",
+			Namespace: "default",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: false},
+		Status: kustomizev1.KustomizationStatus{
+			Conditions: []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionTrue},
+			},
+		},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+			VolumeSnapshots: &fluxupv1alpha1.VolumeSnapshotConfig{
+				Enabled: true,
+				PVCs: []fluxupv1alpha1.PVCRef{
+					{Name: "data-pvc", Namespace: "default"},
+				},
+			},
+		},
+		Status: fluxupv1alpha1.ManagedAppStatus{
+			CurrentVersion:  &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+			AvailableUpdate: &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+		},
+	}
+
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testUpgradeName,
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+			DryRun:        true,
+		},
+	}
+
+	r, _ := setupTestReconciler(t, kustomization, managedApp, upgrade, sts, pod, pvc)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      upgrade.Name,
+			Namespace: upgrade.Namespace,
+		},
+	}
+
+	// Reconcile through: finalizer → preflight+suspend → dryRunScaleDown (issues ScaleDown, then requeues)
+	if err := reconcileUntilCondition(ctx, r, req, fluxupv1alpha1.ConditionTypeSuspended, 10); err != nil {
+		t.Fatalf("unexpected error reaching Suspended: %v", err)
+	}
+
+	// One more reconcile enters dryRunScaleDown
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Verify the StatefulSet was scaled to 0 (proves dryRunScaleDown was entered)
+	var resultSTS appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: "test-app", Namespace: "default"}, &resultSTS); err != nil {
+		t.Fatalf("failed to get statefulset: %v", err)
+	}
+	if resultSTS.Spec.Replicas == nil || *resultSTS.Spec.Replicas != 0 {
+		got := int32(-1)
+		if resultSTS.Spec.Replicas != nil {
+			got = *resultSTS.Spec.Replicas
+		}
+		t.Fatalf("expected statefulset replicas 0 after dryRunScaleDown, got %d", got)
+	}
+
+	// Verify Kustomization was suspended
+	var ks kustomizev1.Kustomization
+	if err := r.Get(ctx, types.NamespacedName{Name: "apps", Namespace: "flux-system"}, &ks); err != nil {
+		t.Fatalf("failed to get kustomization: %v", err)
+	}
+	if !ks.Spec.Suspend {
+		t.Error("expected Kustomization to be suspended during dry-run scale-down")
+	}
+}
+
+// TestUpgradeRequest_DryRunScaleUp tests that dryRunScaleUp is entered and scales
+// workloads back up after the scale-down phase. The test pre-sets Suspended=True and
+// WorkloadStopped=True, then relies on the pod existing so IsScaledDown returns false
+// (meaning "scaled up"), which satisfies the scale-up verification.
+func TestUpgradeRequest_DryRunScaleUp(t *testing.T) {
+	replicas := int32(0) // Already scaled down
+	isController := true
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+			UID:       "sts-uid-1",
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": "test-app"},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "test-app"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: "test:1.0"}},
+				},
+			},
+		},
+	}
+
+	// Pod still exists (simulating a pod that hasn't fully terminated yet,
+	// which also enables workload discovery via PVC mounts)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app-0",
+			Namespace: "default",
+			Labels:    map[string]string{"app": "test-app"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "apps/v1",
+					Kind:       "StatefulSet",
+					Name:       "test-app",
+					UID:        "sts-uid-1",
+					Controller: &isController,
+				},
+			},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "app", Image: "test:1.0"}},
+			Volumes: []corev1.Volume{
+				{
+					Name: "data",
+					VolumeSource: corev1.VolumeSource{
+						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "data-pvc",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "data-pvc",
+			Namespace: "default",
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	kustomization := &kustomizev1.Kustomization{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "apps",
+			Namespace: "flux-system",
+		},
+		Spec: kustomizev1.KustomizationSpec{Suspend: true}, // Already suspended
+		Status: kustomizev1.KustomizationStatus{
+			Conditions: []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionTrue},
+			},
+		},
+	}
+
+	managedApp := &fluxupv1alpha1.ManagedApp{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app",
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.ManagedAppSpec{
+			GitPath: "flux/apps/test-app/helmrelease.yaml",
+			KustomizationRef: fluxupv1alpha1.ObjectReference{
+				Name:      "apps",
+				Namespace: "flux-system",
+			},
+			VolumeSnapshots: &fluxupv1alpha1.VolumeSnapshotConfig{
+				Enabled: true,
+				PVCs: []fluxupv1alpha1.PVCRef{
+					{Name: "data-pvc", Namespace: "default"},
+				},
+			},
+		},
+		Status: fluxupv1alpha1.ManagedAppStatus{
+			CurrentVersion:  &fluxupv1alpha1.VersionInfo{Chart: "1.0.0"},
+			AvailableUpdate: &fluxupv1alpha1.VersionInfo{Chart: "2.0.0"},
+		},
+	}
+
+	// Pre-set Suspended and WorkloadStopped conditions to jump to Phase 3 (scale-up)
+	upgrade := &fluxupv1alpha1.UpgradeRequest{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testUpgradeName,
+			Namespace: "default",
+		},
+		Spec: fluxupv1alpha1.UpgradeRequestSpec{
+			ManagedAppRef: fluxupv1alpha1.ObjectReference{Name: "test-app"},
+			DryRun:        true,
+		},
+		Status: fluxupv1alpha1.UpgradeRequestStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               fluxupv1alpha1.ConditionTypeSuspended,
+					Status:             metav1.ConditionTrue,
+					Reason:             "DryRunSuspended",
+					ObservedGeneration: 0,
+				},
+				{
+					Type:               fluxupv1alpha1.ConditionTypeWorkloadStopped,
+					Status:             metav1.ConditionTrue,
+					Reason:             "DryRunScaledDown",
+					ObservedGeneration: 0,
+				},
+			},
+		},
+	}
+
+	r, _ := setupTestReconciler(t, kustomization, managedApp, upgrade, sts, pod, pvc)
+	ctx := context.Background()
+
+	req := reconcile.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      upgrade.Name,
+			Namespace: upgrade.Namespace,
+		},
+	}
+
+	// Reconcile through: finalizer → Phase 3 (dryRunScaleUp) → Phase 4 (resume+complete)
+	if err := reconcileUntilCondition(ctx, r, req, fluxupv1alpha1.ConditionTypeComplete, 10); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var result fluxupv1alpha1.UpgradeRequest
+	if err := r.Get(ctx, types.NamespacedName{Name: upgrade.Name, Namespace: upgrade.Namespace}, &result); err != nil {
+		t.Fatalf("failed to get upgrade request: %v", err)
+	}
+
+	completeCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeComplete)
+	if completeCond == nil {
+		t.Fatal("expected Complete condition to be set")
+	}
+	if completeCond.Status != metav1.ConditionTrue {
+		t.Errorf("expected Complete=True, got %s (reason: %s, message: %s)",
+			completeCond.Status, completeCond.Reason, completeCond.Message)
+	}
+	if completeCond.Reason != reasonDryRunSucceeded {
+		t.Errorf("expected reason %s, got %s", reasonDryRunSucceeded, completeCond.Reason)
+	}
+
+	// Verify the scale-up condition was set (proves dryRunScaleUp ran)
+	scaledUpCond := meta.FindStatusCondition(result.Status.Conditions, fluxupv1alpha1.ConditionTypeSnapshotReady)
+	if scaledUpCond == nil {
+		t.Fatal("expected SnapshotReady condition to be set (proves dryRunScaleUp ran)")
+	}
+	if scaledUpCond.Reason != "DryRunScaledUp" {
+		t.Errorf("expected SnapshotReady reason DryRunScaledUp, got %s", scaledUpCond.Reason)
+	}
+
+	// Verify summary message mentions scale operations
+	if !stringContains(completeCond.Message, "scale down/up: verified") {
+		t.Errorf("expected summary to contain scale verification, got: %s", completeCond.Message)
+	}
+
+	// Verify Kustomization is resumed
+	var ks kustomizev1.Kustomization
+	if err := r.Get(ctx, types.NamespacedName{Name: "apps", Namespace: "flux-system"}, &ks); err != nil {
+		t.Fatalf("failed to get kustomization: %v", err)
+	}
+	if ks.Spec.Suspend {
+		t.Error("expected Kustomization to be resumed after dry run")
+	}
+
+	// Verify workload is scaled back up (dryRunScaleUp scales to 1)
+	var resultSTS appsv1.StatefulSet
+	if err := r.Get(ctx, types.NamespacedName{Name: "test-app", Namespace: "default"}, &resultSTS); err != nil {
+		t.Fatalf("failed to get statefulset: %v", err)
+	}
+	if resultSTS.Spec.Replicas == nil || *resultSTS.Spec.Replicas != 1 {
+		got := int32(0)
+		if resultSTS.Spec.Replicas != nil {
+			got = *resultSTS.Spec.Replicas
+		}
+		t.Errorf("expected statefulset replicas restored to 1, got %d", got)
+	}
+
+	// Verify message mentions StatefulSet
+	if !stringContains(completeCond.Message, "StatefulSet/test-app") {
+		t.Errorf("expected summary to mention StatefulSet/test-app, got: %s", completeCond.Message)
 	}
 }
 
