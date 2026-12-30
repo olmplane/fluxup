@@ -65,9 +65,9 @@ jobs:
 
       - name: Generate install manifests
         run: |
-          # Set the image to the released version
+          # Set the image to the released version, as tagged above: without the v
           cd config/manager
-          kustomize edit set image controller=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+          kustomize edit set image controller=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
           cd ../..
 
           # Generate install.yaml (CRDs + controller + RBAC)
