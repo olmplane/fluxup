@@ -32,15 +32,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
-	"github.com/nbenn/fluxup/internal/discovery"
-	"github.com/nbenn/fluxup/internal/flux"
-	"github.com/nbenn/fluxup/internal/git"
-	"github.com/nbenn/fluxup/internal/health"
-	"github.com/nbenn/fluxup/internal/logging"
-	"github.com/nbenn/fluxup/internal/snapshot"
-	"github.com/nbenn/fluxup/internal/workload"
-	yamlpkg "github.com/nbenn/fluxup/internal/yaml"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
+	"github.com/olmplane/fluxup/internal/discovery"
+	"github.com/olmplane/fluxup/internal/flux"
+	"github.com/olmplane/fluxup/internal/git"
+	"github.com/olmplane/fluxup/internal/health"
+	"github.com/olmplane/fluxup/internal/logging"
+	"github.com/olmplane/fluxup/internal/snapshot"
+	"github.com/olmplane/fluxup/internal/workload"
+	yamlpkg "github.com/olmplane/fluxup/internal/yaml"
 )
 
 // DefaultFluxNamespace is the default namespace for Flux resources.

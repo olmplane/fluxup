@@ -40,12 +40,12 @@ jobs:
           import starlight from '@astrojs/starlight';
 
           export default defineConfig({
-            site: 'https://nbenn.github.io',
+            site: 'https://olmplane.github.io',
             base: '/fluxup',
             integrations: [
               starlight({
                 title: 'FluxUp',
-                social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/nbenn/fluxup' }],
+                social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/olmplane/fluxup' }],
                 sidebar: [
                   { label: 'Home', link: '/' },
                   {

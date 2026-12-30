@@ -27,12 +27,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/nbenn/fluxup/test/utils"
+	"github.com/olmplane/fluxup/test/utils"
 )
 
 var (
 	// managerImage is the manager image to be built and loaded for testing.
-	managerImage = "ghcr.io/nbenn/fluxup:v0.0.1"
+	managerImage = "ghcr.io/olmplane/fluxup:v0.0.1"
 	// shouldCleanupCertManager tracks whether CertManager was installed by this suite.
 	shouldCleanupCertManager = false
 )

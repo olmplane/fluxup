@@ -27,7 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
 )
 
 // encodeHelmRelease encodes a manifest in the Helm release format:

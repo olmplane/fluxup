@@ -31,8 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
-	"github.com/nbenn/fluxup/internal/logging"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
+	"github.com/olmplane/fluxup/internal/logging"
 )
 
 // Workload kind constants

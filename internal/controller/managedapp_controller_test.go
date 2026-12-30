@@ -30,8 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
-	"github.com/nbenn/fluxup/internal/health"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
+	"github.com/olmplane/fluxup/internal/health"
 )
 
 var _ = Describe("ManagedApp Controller", func() {

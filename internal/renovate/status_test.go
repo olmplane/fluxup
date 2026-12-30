@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
 )
 
 const testNewVersion = "10.1.0"
