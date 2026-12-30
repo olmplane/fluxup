@@ -78,7 +78,7 @@ data:
 ### 4. Deploy the CronJob
 
 ```bash
-kubectl apply -f https://github.com/nbenn/fluxup/releases/latest/download/renovate.yaml
+kubectl apply -f https://github.com/olmplane/fluxup/releases/latest/download/renovate.yaml
 ```
 
 Or apply the manifests from `config/renovate/` directly.

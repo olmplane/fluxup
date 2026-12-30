@@ -7,7 +7,7 @@ domain: fluxup.dev
 layout:
 - go.kubebuilder.io/v4
 projectName: fluxup
-repo: github.com/nbenn/fluxup
+repo: github.com/olmplane/fluxup
 resources:
 - api:
     crdVersion: v1
@@ -16,6 +16,6 @@ resources:
   domain: fluxup.dev
   group: fluxup
   kind: ManagedApp
-  path: github.com/nbenn/fluxup/api/v1alpha1
+  path: github.com/olmplane/fluxup/api/v1alpha1
   version: v1alpha1
 version: "3"

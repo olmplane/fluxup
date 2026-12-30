@@ -32,9 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
-	"github.com/nbenn/fluxup/internal/health"
-	"github.com/nbenn/fluxup/internal/logging"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
+	"github.com/olmplane/fluxup/internal/health"
+	"github.com/olmplane/fluxup/internal/logging"
 )
 
 // HealthCheckInterval is the polling interval for ManagedApp health checks.

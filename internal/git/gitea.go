@@ -25,7 +25,7 @@ import (
 
 	"code.gitea.io/sdk/gitea"
 
-	"github.com/nbenn/fluxup/internal/logging"
+	"github.com/olmplane/fluxup/internal/logging"
 )
 
 // GiteaManager implements Manager for Gitea

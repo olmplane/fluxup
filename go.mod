@@ -1,4 +1,4 @@
-module github.com/nbenn/fluxup
+module github.com/olmplane/fluxup
 
 go 1.25.3
 

@@ -936,11 +936,11 @@ import (
     "sigs.k8s.io/controller-runtime/pkg/client"
     "sigs.k8s.io/controller-runtime/pkg/log"
 
-    fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
-    "github.com/nbenn/fluxup/internal/flux"
-    "github.com/nbenn/fluxup/internal/git"
-    "github.com/nbenn/fluxup/internal/snapshot"
-    yamlpkg "github.com/nbenn/fluxup/internal/yaml"
+    fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
+    "github.com/olmplane/fluxup/internal/flux"
+    "github.com/olmplane/fluxup/internal/git"
+    "github.com/olmplane/fluxup/internal/snapshot"
+    yamlpkg "github.com/olmplane/fluxup/internal/yaml"
 )
 
 // UpgradeRequestReconciler reconciles an UpgradeRequest

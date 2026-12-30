@@ -26,7 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
 )
 
 // PVCInfo contains information about a discovered PVC.

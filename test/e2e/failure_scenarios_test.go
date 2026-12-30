@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/nbenn/fluxup/test/utils"
+	"github.com/olmplane/fluxup/test/utils"
 )
 
 var _ = Describe("Upgrade/Rollback Failure Scenarios", Ordered, func() {

@@ -26,7 +26,7 @@ This guide walks you through installing FluxUp and creating your first ManagedAp
 ### Using kubectl
 
 ```bash
-kubectl apply -f https://github.com/nbenn/fluxup/releases/latest/download/install.yaml
+kubectl apply -f https://github.com/olmplane/fluxup/releases/latest/download/install.yaml
 ```
 
 ## Quick Start
@@ -103,7 +103,7 @@ See [Configuration Guide](configuration.md#git-configuration) for details.
 To enable automatic update detection, deploy the Renovate CronJob:
 
 ```bash
-kubectl apply -f https://github.com/nbenn/fluxup/releases/latest/download/renovate.yaml
+kubectl apply -f https://github.com/olmplane/fluxup/releases/latest/download/renovate.yaml
 ```
 
 Then configure the `renovate-env` ConfigMap with your Git repository details.

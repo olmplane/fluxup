@@ -25,8 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/nbenn/fluxup/internal/logging"
-	"github.com/nbenn/fluxup/internal/renovate"
+	"github.com/olmplane/fluxup/internal/logging"
+	"github.com/olmplane/fluxup/internal/renovate"
 )
 
 const (

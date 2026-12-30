@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/nbenn/fluxup/internal/logging"
+	"github.com/olmplane/fluxup/internal/logging"
 )
 
 // Helper provides Flux-related operations

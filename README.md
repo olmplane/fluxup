@@ -1,8 +1,8 @@
 # FluxUp
 
-[![ci](https://github.com/nbenn/fluxup/actions/workflows/ci.yml/badge.svg)](https://github.com/nbenn/fluxup/actions/workflows/ci.yml)
-[![docs](https://github.com/nbenn/fluxup/actions/workflows/docs.yml/badge.svg)](https://nbenn.github.io/fluxup/)
-[![codecov](https://codecov.io/gh/nbenn/fluxup/graph/badge.svg?token=HQVI1MAAQT)](https://codecov.io/gh/nbenn/fluxup)
+[![ci](https://github.com/olmplane/fluxup/actions/workflows/ci.yml/badge.svg)](https://github.com/olmplane/fluxup/actions/workflows/ci.yml)
+[![docs](https://github.com/olmplane/fluxup/actions/workflows/docs.yml/badge.svg)](https://olmplane.github.io/fluxup/)
+[![codecov](https://codecov.io/gh/olmplane/fluxup/graph/badge.svg?token=HQVI1MAAQT)](https://codecov.io/gh/olmplane/fluxup)
 
 A Kubernetes controller for managing application upgrades in GitOps-based clusters. FluxUp leverages **Renovate** for version detection, commits updates to **Git** (source of truth), and creates **CSI snapshots** before upgrades for safe rollback.
 
@@ -38,7 +38,7 @@ A Kubernetes controller for managing application upgrades in GitOps-based cluste
 ### Installation
 
 ```bash
-kubectl apply -f https://github.com/nbenn/fluxup/releases/latest/download/install.yaml
+kubectl apply -f https://github.com/olmplane/fluxup/releases/latest/download/install.yaml
 ```
 
 ### Create a ManagedApp
@@ -86,16 +86,16 @@ kubectl get upgraderequests
 
 ## Documentation
 
-Full documentation is available at **[nbenn.github.io/fluxup](https://nbenn.github.io/fluxup/)**.
+Full documentation is available at **[olmplane.github.io/fluxup](https://olmplane.github.io/fluxup/)**.
 
-- [Getting Started](https://nbenn.github.io/fluxup/guides/getting-started/)
-- [Configuration Guide](https://nbenn.github.io/fluxup/guides/configuration/)
-- [Triggering Upgrades](https://nbenn.github.io/fluxup/guides/upgrades/)
-- [Rollback Guide](https://nbenn.github.io/fluxup/guides/rollback/)
-- [ManagedApp Reference](https://nbenn.github.io/fluxup/reference/managedapp/)
-- [UpgradeRequest Reference](https://nbenn.github.io/fluxup/reference/upgraderequest/)
-- [RollbackRequest Reference](https://nbenn.github.io/fluxup/reference/rollbackrequest/)
-- [Renovate Integration](https://nbenn.github.io/fluxup/guides/renovate/)
+- [Getting Started](https://olmplane.github.io/fluxup/guides/getting-started/)
+- [Configuration Guide](https://olmplane.github.io/fluxup/guides/configuration/)
+- [Triggering Upgrades](https://olmplane.github.io/fluxup/guides/upgrades/)
+- [Rollback Guide](https://olmplane.github.io/fluxup/guides/rollback/)
+- [ManagedApp Reference](https://olmplane.github.io/fluxup/reference/managedapp/)
+- [UpgradeRequest Reference](https://olmplane.github.io/fluxup/reference/upgraderequest/)
+- [RollbackRequest Reference](https://olmplane.github.io/fluxup/reference/rollbackrequest/)
+- [Renovate Integration](https://olmplane.github.io/fluxup/guides/renovate/)
 
 ## Development
 

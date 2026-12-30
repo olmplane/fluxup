@@ -35,7 +35,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	fluxupv1alpha1 "github.com/nbenn/fluxup/api/v1alpha1"
+	fluxupv1alpha1 "github.com/olmplane/fluxup/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 

@@ -27,7 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/nbenn/fluxup/internal/git"
+	"github.com/olmplane/fluxup/internal/git"
 )
 
 var _ = Describe("Gitea Manager", Ordered, func() {
